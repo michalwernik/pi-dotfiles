@@ -1,6 +1,8 @@
 # Pi dotfiles
 
-My setup for the [Pi coding agent](https://github.com/earendil-works/pi). I use it for programming, research and study. This repository contains the parts I keep under version control, not a complete installation.
+My [Pi coding agent](https://github.com/earendil-works/pi) setup on NixOS for programming, research and study. This is a collection of dotfiles, not a complete installation.
+
+[Credits and upstream projects](CREDITS.md) · [Restore on NixOS](restore/README.md)
 
 ## What’s here
 
