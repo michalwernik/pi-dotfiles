@@ -1,6 +1,6 @@
-# Restore on NixOS
+# Restore the Pi setup on Linux
 
-This is a source backup, not a disk image. Review all extensions, skills and instructions first. Use a fresh account or an empty destination. Never overwrite an existing Pi installation or use `git clean -x` here: ignored files can include credentials. Restore NixOS and Home Manager separately. Provide Pi 1.10.0, tmux, Node 22.23.2 with npm, Python 3.10+, Git, ripgrep, Bash, curl, yt-dlp and FFmpeg on PATH.
+This is a source backup, not a disk image. Review all extensions, skills and instructions first. Use a fresh account or an empty destination. Never overwrite an existing Pi installation or use `git clean -x` here: ignored files can include credentials. Install system dependencies using your preferred package manager. Provide Pi 1.10.0, tmux, Node 22.23.2 with npm, Python 3.10+, Git, ripgrep, Bash, curl, yt-dlp and FFmpeg on PATH.
 
 ## Base setup
 
@@ -29,12 +29,12 @@ The subagent and memory extensions use Pi's provided packages at runtime. Use a 
 ## Optional components
 
 - **PDF:** from the repo root, `python3 -m venv skills/pdf-reader/.venv` then `skills/pdf-reader/.venv/bin/python -m pip install -r skills/pdf-reader/requirements.txt`.
-- **Video:** review and run `bash skills/video-reader/setup.sh` to fetch the speech models and build Whisper and Tesseract via Nix. The legacy transcript skill is a manual alias.
-- **Visuals:** supply a Nix-compatible Chromium and `rsvg-convert` from librsvg. Create `extensions/visual-tools/bin/` and symlink their executables there as `chrome` and `rsvg-convert`. Recheck after system updates. Browser automation also needs Playwright-compatible Chromium; do not restore cookies from Git.
+- **Video:** the optional installer uses Nix, not a specific Linux distribution. Review and run `bash skills/video-reader/setup.sh` to fetch the speech models and build Whisper and Tesseract via Nix. The legacy transcript skill is a manual alias.
+- **Visuals:** supply Chromium for your system and `rsvg-convert` from librsvg. Create `extensions/visual-tools/bin/` and symlink their executables there as `chrome` and `rsvg-convert`. Recheck after system updates. Browser automation also needs Playwright-compatible Chromium; do not restore cookies from Git.
 - **Web search:** supply `NIMBLE_API_KEY` through a local secret manager. Research Hub uses this tool for non-GitHub searches.
 - **Vault:** restore the private vault independently, including `~/Obsidian Vault/PI/AGENTS.md`. The vault skill requires these rules before writing.
 - **Discord:** outside the repo create `~/.config/ego-discord/` (700), `guild` with the server ID and `token` (600) with the bot token. Use a secret manager or hidden terminal input. Never paste secrets into Pi. Review permissions and Message Content Intent. Test with `python3 -B skills/ego-discord/ego.py channels`. Optionally symlink `~/.pi/agent/skills/ego-discord/ego.py` as `~/.local/bin/ego`. Deletion requires separate user approval; the CLI compares plans, not identities.
-- **Apple Calendar:** optional read-only MCP, Europe/Warsaw. Requires NixOS system paths and user `systemd-creds`. With no existing installation, from the repo root:
+- **Apple Calendar:** optional read-only MCP, Europe/Warsaw. The included wrapper uses `systemd-creds --user` and assumes `/run/current-system/sw/bin/`. If your system uses different paths, adjust the shebang and `BIN` in the wrapper before running it. With no existing installation, from the repo root:
 
 ```bash
 (
