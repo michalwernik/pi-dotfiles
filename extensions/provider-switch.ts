@@ -6,7 +6,9 @@ type SwitchState = { mode: ProviderMode; thinking: Partial<Record<ProviderMode, 
 
 export const MODE_ENV = "PI_PROVIDER_SWITCH_MODE";
 export const SWITCH_EVENT = "provider-switch:changed";
+// Keep background work on Sol; the main chat has a separate startup default.
 export const CODEX_MODEL = "openai-codex/gpt-6.1-sol";
+const CODEX_MAIN_MODEL = "openai-codex/gpt-6.3-astra";
 const LEGACY_MAIN_MODEL = "openrouter/deepseek/deepseek-v4-flash-0731";
 const STATE_TYPE = "provider-switch";
 const MODE_KEY = Symbol.for("pi/provider-switch/mode");
@@ -51,7 +53,7 @@ export function restoreSwitchState(entries: readonly unknown[]): SwitchState {
 }
 
 function mainModel(mode: ProviderMode): { provider: string; id: string } {
-	const fullId = mode === "codex" ? CODEX_MODEL : LEGACY_MAIN_MODEL;
+	const fullId = mode === "codex" ? CODEX_MAIN_MODEL : LEGACY_MAIN_MODEL;
 	const slash = fullId.indexOf("/");
 	return { provider: fullId.slice(0, slash), id: fullId.slice(slash + 1) };
 }
@@ -74,14 +76,25 @@ export default function providerSwitch(pi: ExtensionAPI): void {
 			return;
 		}
 		state = restoreSwitchState(ctx.sessionManager.getBranch());
-		const target = mainModel(state.mode);
-		const model = ctx.modelRegistry.find(target.provider, target.id);
-		if (!model) throw new Error(`Provider switch: model unavailable: ${target.provider}/${target.id}`);
-		if (ctx.model?.provider !== target.provider || ctx.model?.id !== target.id) {
+		// Honor settings, --model and resumed model selections instead of forcing Sol.
+		if (ctx.model?.provider === "openai-codex") state.mode = "codex";
+		else if (ctx.model?.provider === "openrouter") state.mode = "openrouter";
+		if (!ctx.model) {
+			const target = mainModel(state.mode);
+			const model = ctx.modelRegistry.find(target.provider, target.id);
+			if (!model) throw new Error(`Provider switch: model unavailable: ${target.provider}/${target.id}`);
 			if (!(await pi.setModel(model))) throw new Error(`Provider switch: missing authentication for ${target.provider}`);
 		}
-		const thinking = state.thinking[state.mode];
-		if (thinking) pi.setThinkingLevel(thinking);
+		publish(ctx);
+	});
+
+	pi.on("model_select", (event, ctx) => {
+		if (switching || process.env.PI_SUBAGENT_AGENT || process.env.OM_WORKER) return;
+		const mode = event.model.provider === "openai-codex" ? "codex"
+			: event.model.provider === "openrouter" ? "openrouter" : undefined;
+		if (!mode || mode === state.mode) return;
+		state = { ...state, mode };
+		pi.appendEntry(STATE_TYPE, state);
 		publish(ctx);
 	});
 
@@ -107,7 +120,7 @@ export default function providerSwitch(pi: ExtensionAPI): void {
 			state = { mode: next, thinking };
 			pi.appendEntry(STATE_TYPE, state);
 			publish(ctx);
-			ctx.ui.notify(`Providers: ${next}. Running workers keep their current model; new and resumed workers use the selected mode.`, "info");
+			ctx.ui.notify(`Providers: ${next}. New workers use the selected mode; running and resumed workers keep their current or saved model.`, "info");
 		} catch (error) {
 			ctx.ui.notify(`Switch failed: ${error instanceof Error ? error.message : String(error)}`, "error");
 		} finally {

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { CODEX_MODEL, MODE_ENV } from "../../provider-switch.js";
 
 import { AGENT_EXTENSION_PATH, buildWorkerArgv, buildWorkerEnv, modelArg } from "../src/spawn/launch.js";
 import { readObserverResult, runResultPath, runsDir, writeObserverResult } from "../src/spawn/runs.js";
@@ -9,6 +10,23 @@ import { registerObserverTool } from "../agent/observer/tool.js";
 
 describe("launch argv + env", () => {
 	const model = { provider: "anthropic" as const, id: "claude-sonnet-4-6", thinking: "low" as const };
+	const modeKey = Symbol.for("pi/provider-switch/mode");
+	let previousGlobalMode: PropertyDescriptor | undefined;
+	let previousEnvMode: string | undefined;
+
+	beforeEach(() => {
+		previousGlobalMode = Object.getOwnPropertyDescriptor(globalThis, modeKey);
+		previousEnvMode = process.env[MODE_ENV];
+		// These legacy argv assertions must not depend on the caller's provider mode.
+		Object.defineProperty(globalThis, modeKey, { value: "openrouter", writable: true, configurable: true });
+		process.env[MODE_ENV] = "openrouter";
+	});
+	afterEach(() => {
+		if (previousGlobalMode) Object.defineProperty(globalThis, modeKey, previousGlobalMode);
+		else Reflect.deleteProperty(globalThis, modeKey);
+		if (previousEnvMode === undefined) delete process.env[MODE_ENV];
+		else process.env[MODE_ENV] = previousEnvMode;
+	});
 
 	it("builds the headless yt-edit-style flag set", () => {
 		const argv = buildWorkerArgv({ model, sessionName: "om-observer-x", kickoffPrompt: "go" });
@@ -23,6 +41,20 @@ describe("launch argv + env", () => {
 		expect(argv[argv.indexOf("-n") + 1]).toBe("om-observer-x");
 		expect(argv[argv.indexOf("-p") + 1]).toBe("go");
 		expect(AGENT_EXTENSION_PATH.endsWith("/agent/index.ts")).toBe(true);
+	});
+
+	it("selects Sol dynamically in Codex mode without mutating the legacy config", () => {
+		Reflect.set(globalThis, modeKey, "codex");
+		process.env[MODE_ENV] = "codex";
+		const argv = buildWorkerArgv({ model, sessionName: "om-observer-x", kickoffPrompt: "go" });
+		expect(argv[argv.indexOf("--model") + 1]).toBe(CODEX_MODEL);
+		expect(argv[argv.indexOf("--thinking") + 1]).toBe("low");
+		expect(model).toEqual({ provider: "anthropic", id: "claude-sonnet-4-6", thinking: "low" });
+
+		Reflect.set(globalThis, modeKey, "openrouter");
+		process.env[MODE_ENV] = "openrouter";
+		const legacyArgv = buildWorkerArgv({ model, sessionName: "om-observer-x", kickoffPrompt: "go" });
+		expect(legacyArgv[legacyArgv.indexOf("--model") + 1]).toBe("anthropic/claude-sonnet-4-6");
 	});
 
 	it("omits --thinking when no level is configured", () => {

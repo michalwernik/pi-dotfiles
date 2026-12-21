@@ -1578,6 +1578,192 @@ describe("subagent-done.ts", () => {
     });
   });
 
+  function setupCapturingExtension(sessionFile: string, autoExit = true) {
+    const handlers = new Map<string, Array<(...args: any[]) => void>>();
+    const tools: any[] = [];
+    const api = {
+      on(event: string, handler: (...args: any[]) => void) {
+        if (!handlers.has(event)) handlers.set(event, []);
+        handlers.get(event)!.push(handler);
+      },
+      registerTool(t: any) { tools.push(t); },
+      registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
+      sendUserMessage() {}, sendMessage() {}, getAllTools() { return []; },
+    } as any;
+    const env = {
+      PI_SUBAGENT_SESSION: sessionFile,
+      PI_SUBAGENT_NAME: "scout-2",
+      PI_SUBAGENT_AGENT: "scout",
+      PI_SUBAGENT_AUTO_EXIT: autoExit ? "1" : "0",
+      PI_SUBAGENT_ID: "test-child",
+      PI_SUBAGENT_ACTIVITY_FILE: `${sessionFile}.activity.json`,
+    };
+    const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    subagentDoneExtension(api);
+    const emit = (event: string, ...args: any[]) =>
+      (handlers.get(event) ?? []).forEach((h) => h(...args));
+    const restore = () => {
+      emit("session_shutdown", { reason: "reload" });
+      for (const [key, value] of Object.entries(saved)) restoreEnvVar(key, value);
+    };
+    const ask = async () => {
+      const tool = tools.find((t) => t.name === "ask_question");
+      await tool.execute("c1", { question: "v1 or v2?" }, undefined, undefined, { shutdown() {} });
+    };
+    const activity = () => JSON.parse(readFileSync(env.PI_SUBAGENT_ACTIVITY_FILE, "utf-8"));
+    return { emit, ask, activity, restore };
+  }
+
+  describe("agent_settled lifecycle", () => {
+    for (const intermediateStopReason of ["error", "stop", "aborted"]) {
+      it(`defers ${intermediateStopReason} agent_end during retry/continuation until final settlement`, () => {
+        withTempDir((dir) => {
+          const sessionFile = join(dir, "s.jsonl");
+          const { emit, activity, restore } = setupCapturingExtension(sessionFile);
+          let shutdowns = 0;
+          const ctx = { shutdown() { shutdowns++; } };
+          try {
+            emit("agent_start");
+            const beforeEnd = activity();
+            emit("agent_end", { messages: [{ role: "assistant", stopReason: intermediateStopReason, errorMessage: "transient" }] }, ctx);
+            assert.equal(shutdowns, 0, "intermediate end must not request shutdown");
+            assert.deepEqual(activity(), beforeEnd, "intermediate end must not mark done/waiting");
+            assert.ok(!existsSync(`${sessionFile}.exit`), "intermediate errors must not write an exit sidecar");
+
+            emit("agent_start");
+            emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
+            assert.equal(shutdowns, 0);
+            assert.equal(activity().phase, "active");
+            emit("agent_settled", { aborted: false }, ctx);
+            assert.equal(shutdowns, 1);
+            assert.equal(activity().phase, "done");
+            assert.ok(!existsSync(`${sessionFile}.exit`), "recovered errors must not leak into completion");
+          } finally {
+            restore();
+          }
+        });
+      });
+    }
+
+    it("reports only the latest exhausted error at settlement", () => {
+      withTempDir((dir) => {
+        const sessionFile = join(dir, "s.jsonl");
+        const { emit, activity, restore } = setupCapturingExtension(sessionFile);
+        let shutdowns = 0;
+        const ctx = { shutdown() { shutdowns++; } };
+        try {
+          for (const errorMessage of ["first failure", "final failure"]) {
+            emit("agent_start");
+            emit("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage }] }, ctx);
+            assert.equal(shutdowns, 0);
+            assert.ok(!existsSync(`${sessionFile}.exit`));
+          }
+          emit("agent_settled", { aborted: false }, ctx);
+          assert.equal(shutdowns, 1);
+          assert.equal(activity().phase, "done");
+          assert.deepEqual(JSON.parse(readFileSync(`${sessionFile}.exit`, "utf-8")), {
+            type: "error", errorMessage: "final failure", stopReason: "error",
+          });
+        } finally {
+          restore();
+        }
+      });
+    });
+
+    for (const stopReason of ["aborted", "error", "stop"]) {
+      it(`keeps an aborted run open when the last assistant stopReason is ${stopReason}`, () => {
+        withTempDir((dir) => {
+          const sessionFile = join(dir, "s.jsonl");
+          const { emit, activity, restore } = setupCapturingExtension(sessionFile);
+          let shutdowns = 0;
+          const ctx = { shutdown() { shutdowns++; } };
+          try {
+            emit("agent_start");
+            emit("agent_end", { messages: [{ role: "assistant", stopReason, errorMessage: "retry interrupted" }] }, ctx);
+            assert.equal(activity().phase, "active");
+            emit("agent_settled", { aborted: true }, ctx);
+            assert.equal(shutdowns, 0);
+            assert.equal(activity().phase, "waiting");
+            assert.ok(!existsSync(`${sessionFile}.exit`));
+          } finally {
+            restore();
+          }
+        });
+      });
+    }
+
+    it("still honors an aborted assistant message if settlement is not flagged aborted", () => {
+      withTempDir((dir) => {
+        const { emit, activity, restore } = setupCapturingExtension(join(dir, "s.jsonl"));
+        let shutdowns = 0;
+        const ctx = { shutdown() { shutdowns++; } };
+        try {
+          emit("agent_start");
+          emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] }, ctx);
+          emit("agent_settled", { aborted: false }, ctx);
+          assert.equal(shutdowns, 0);
+          assert.equal(activity().phase, "waiting");
+        } finally {
+          restore();
+        }
+      });
+    });
+
+    it("parks for nested children at settlement and exits after their result turn", () => {
+      withTempDir((dir) => {
+        const key = Symbol.for("pi-subagents/running-children-count");
+        const previous = (globalThis as any)[key];
+        let children = 1;
+        (globalThis as any)[key] = () => children;
+        const { emit, activity, restore } = setupCapturingExtension(join(dir, "s.jsonl"));
+        let shutdowns = 0;
+        const ctx = { shutdown() { shutdowns++; } };
+        try {
+          emit("agent_start");
+          emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
+          assert.equal(activity().phase, "active");
+          emit("agent_settled", { aborted: false }, ctx);
+          assert.equal(shutdowns, 0);
+          assert.equal(activity().phase, "waiting");
+          children = 0;
+          emit("input");
+          emit("agent_start");
+          emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
+          emit("agent_settled", { aborted: false }, ctx);
+          assert.equal(shutdowns, 1);
+          assert.equal(activity().phase, "done");
+        } finally {
+          restore();
+          (globalThis as any)[key] = previous;
+        }
+      });
+    });
+
+    for (const autoExit of [true, false]) {
+      it(`preserves manual takeover behavior with auto-exit ${autoExit}`, () => {
+        withTempDir((dir) => {
+          const { emit, activity, restore } = setupCapturingExtension(join(dir, "s.jsonl"), autoExit);
+          let shutdowns = 0;
+          const ctx = { shutdown() { shutdowns++; } };
+          try {
+            emit("input"); // Initial task is not takeover.
+            emit("agent_start");
+            emit("input"); // Human or parent input after startup.
+            emit("agent_end", { messages: [{ role: "assistant", stopReason: "stop" }] }, ctx);
+            assert.equal(shutdowns, 0);
+            assert.equal(activity().phase, "active");
+            emit("agent_settled", { aborted: false }, ctx);
+            assert.equal(shutdowns, autoExit ? 1 : 0);
+            assert.equal(activity().phase, autoExit ? "done" : "waiting");
+          } finally {
+            restore();
+          }
+        });
+      });
+    }
+  });
+
   describe("ask_question tool", () => {
     function setupSubagentExtension(sessionFile: string) {
       const saved = {
@@ -1647,44 +1833,6 @@ describe("subagent-done.ts", () => {
     // Regression tests for the mid-run reply race: a reply steered in while the
     // asking run is still open fires `input` but NOT `agent_start`, so the flag
     // must be cleared on `input` or the session parks forever.
-    function setupCapturingExtension(sessionFile: string) {
-      const handlers = new Map<string, Array<(...args: any[]) => void>>();
-      const tools: any[] = [];
-      const api = {
-        on(event: string, handler: (...args: any[]) => void) {
-          if (!handlers.has(event)) handlers.set(event, []);
-          handlers.get(event)!.push(handler);
-        },
-        registerTool(t: any) { tools.push(t); },
-        registerCommand() {}, registerMessageRenderer() {}, registerShortcut() {},
-        sendUserMessage() {}, sendMessage() {}, getAllTools() { return []; },
-      } as any;
-      const saved = {
-        session: process.env.PI_SUBAGENT_SESSION,
-        name: process.env.PI_SUBAGENT_NAME,
-        agent: process.env.PI_SUBAGENT_AGENT,
-        autoExit: process.env.PI_SUBAGENT_AUTO_EXIT,
-      };
-      process.env.PI_SUBAGENT_SESSION = sessionFile;
-      process.env.PI_SUBAGENT_NAME = "scout-2";
-      process.env.PI_SUBAGENT_AGENT = "scout";
-      process.env.PI_SUBAGENT_AUTO_EXIT = "1";
-      subagentDoneExtension(api);
-      const emit = (event: string, ...args: any[]) =>
-        (handlers.get(event) ?? []).forEach((h) => h(...args));
-      const restore = () => {
-        restoreEnvVar("PI_SUBAGENT_SESSION", saved.session);
-        restoreEnvVar("PI_SUBAGENT_NAME", saved.name);
-        restoreEnvVar("PI_SUBAGENT_AGENT", saved.agent);
-        restoreEnvVar("PI_SUBAGENT_AUTO_EXIT", saved.autoExit);
-      };
-      const ask = async () => {
-        const tool = tools.find((t) => t.name === "ask_question");
-        await tool.execute("c1", { question: "v1 or v2?" }, undefined, undefined, { shutdown() {} });
-      };
-      return { emit, ask, restore };
-    }
-
     it("exits (does not park) when the reply arrives mid-run via input", async () => {
       const dir = createTestDir();
       const { emit, ask, restore } = setupCapturingExtension(join(dir, "s.jsonl"));
@@ -1694,15 +1842,18 @@ describe("subagent-done.ts", () => {
         // Reply arrives MID-RUN as a steer: input fires, no new agent_start.
         emit("input");
         let shutdown = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown = true; } });
-        assert.equal(shutdown, true, "reply consumed mid-run → agent_end should exit, not park");
+        const ctx = { shutdown() { shutdown = true; } };
+        emit("agent_end", { messages: [] }, ctx);
+        assert.equal(shutdown, false, "agent_end must not exit before settlement");
+        emit("agent_settled", { aborted: false }, ctx);
+        assert.equal(shutdown, true, "reply consumed mid-run → agent_settled should exit, not park");
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });
       }
     });
 
-    it("parks as waiting at agent_end while the reply is still pending (no input yet)", async () => {
+    it("parks as waiting at agent_settled while the reply is still pending (no input yet)", async () => {
       const dir = createTestDir();
       const { emit, ask, restore } = setupCapturingExtension(join(dir, "s.jsonl"));
       try {
@@ -1710,7 +1861,9 @@ describe("subagent-done.ts", () => {
         await ask();
         // No input yet — the orchestrator has not replied.
         let shutdown = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown = true; } });
+        const ctx = { shutdown() { shutdown = true; } };
+        emit("agent_end", { messages: [] }, ctx);
+        emit("agent_settled", { aborted: false }, ctx);
         assert.equal(shutdown, false, "pending question with no reply must park, not exit");
       } finally {
         restore();
@@ -1725,14 +1878,19 @@ describe("subagent-done.ts", () => {
         emit("agent_start");
         await ask();
         let shutdown1 = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown1 = true; } });
+        const ctx1 = { shutdown() { shutdown1 = true; } };
+        emit("agent_end", { messages: [] }, ctx1);
+        emit("agent_settled", { aborted: false }, ctx1);
         assert.equal(shutdown1, false, "parks while waiting");
         // Reply arrives as a fresh turn after the subagent had parked.
         emit("input");
         emit("agent_start");
         let shutdown2 = false;
-        emit("agent_end", { messages: [] }, { shutdown() { shutdown2 = true; } });
-        assert.equal(shutdown2, true, "after the reply turn, agent_end should exit");
+        const ctx2 = { shutdown() { shutdown2 = true; } };
+        emit("agent_end", { messages: [] }, ctx2);
+        assert.equal(shutdown2, false, "agent_end must not exit before settlement");
+        emit("agent_settled", { aborted: false }, ctx2);
+        assert.equal(shutdown2, true, "after the reply turn, agent_settled should exit");
       } finally {
         restore();
         rmSync(dir, { recursive: true, force: true });

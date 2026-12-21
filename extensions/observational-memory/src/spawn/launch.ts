@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { selectMemoryModel } from "../../../provider-switch.js";
 import type { ConfiguredModel } from "../config.js";
 import { runCostPath, runResultPath } from "./runs.js";
 
@@ -44,6 +45,8 @@ export function buildWorkerArgv(opts: {
 	agentExtensionPath?: string;
 }): string[] {
 	const pi = resolvePiBinary();
+	// Resolve on every launch, not when config is loaded: /switch applies to new workers.
+	const model = selectMemoryModel(opts.model);
 	const args = [
 		...pi.baseArgs,
 		"--no-extensions",
@@ -52,9 +55,9 @@ export function buildWorkerArgv(opts: {
 		"--no-context-files",
 		"--no-builtin-tools",
 		"--model",
-		modelArg(opts.model),
+		modelArg(model),
 	];
-	if (opts.model.thinking) args.push("--thinking", opts.model.thinking);
+	if (model.thinking) args.push("--thinking", model.thinking);
 	args.push("-e", opts.agentExtensionPath ?? AGENT_EXTENSION_PATH);
 	args.push("-n", opts.sessionName);
 	args.push("-p", opts.kickoffPrompt);

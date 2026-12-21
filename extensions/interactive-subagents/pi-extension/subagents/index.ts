@@ -14,6 +14,7 @@ import {
   unlinkSync,
 } from "node:fs";
 import { homedir } from "node:os";
+import { getProviderMode, MODE_ENV, selectSubagentModel } from "../../../provider-switch.ts";
 import {
   isMuxAvailable,
   muxSetupHint,
@@ -350,9 +351,10 @@ function resolveSubagentPaths(
 
 function getDefaultSessionDirFor(cwd: string, agentDir: string): string {
   const safePath = `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
-  const sessionDir = join(agentDir, "sessions", safePath);
+  // Keep child transcripts outside /resume. The registry stores absolute paths.
+  const sessionDir = join(agentDir, "subagents", "sessions", safePath);
   if (!existsSync(sessionDir)) {
-    mkdirSync(sessionDir, { recursive: true });
+    mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
   }
   return sessionDir;
 }
@@ -1174,7 +1176,7 @@ async function launchSubagent(
   const id = Math.random().toString(16).slice(2, 10);
 
   const agentDefs = params.agent ? loadAgentDefaults(params.agent) : null;
-  const effectiveModel = params.model ?? agentDefs?.model;
+  const effectiveModel = params.model ?? selectSubagentModel(agentDefs?.model);
   const effectiveTools = agentDefs?.tools;
   const effectiveSkills = agentDefs?.skills;
   const effectiveThinking = agentDefs?.thinking;
@@ -1356,8 +1358,9 @@ async function launchSubagent(
   // the shared helper (same code path resume uses — they can't drift).
   applySandboxToParts(parts, loadout, { artifactDir, name: params.name });
 
-  // Build env prefix: subagent identity + config dir propagation + spawn allowlist
-  const envParts: string[] = [];
+  // tmux shells do not inherit later changes to the caller's process.env.
+  // Forward the current provider mode explicitly, including for nested workers.
+  const envParts: string[] = [`${MODE_ENV}=${shellEscape(getProviderMode())}`];
 
   if (resolvedAgentDir) {
     envParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resolvedAgentDir)}`);
@@ -2187,8 +2190,9 @@ export default function subagentsExtension(pi: ExtensionAPI) {
 
         // Build env prefix — replay the snapshot's config dir + spawn whitelist
         // so the resumed process resolves the same agents/extensions and keeps
-        // the same nested-spawn restriction it originally ran with.
-        const resumeEnvParts: string[] = [];
+        // the same nested-spawn restriction it originally ran with. The saved model
+        // stays unchanged; nested workers inherit the caller's current provider mode.
+        const resumeEnvParts: string[] = [`${MODE_ENV}=${shellEscape(getProviderMode())}`];
         const resumeAgentDir = loadout.agentDir ?? process.env.PI_CODING_AGENT_DIR ?? null;
         if (resumeAgentDir) {
           resumeEnvParts.push(`PI_CODING_AGENT_DIR=${shellEscape(resumeAgentDir)}`);
