@@ -5,6 +5,12 @@ secrets.json
 **/secrets.json
 .env
 .env.*
+/mcp.json
+*.cred
+*.pem
+*.key
+/.npmrc
+/extensions/npm/
 
 # Chromium profile from extensions/browser (cookies, logins, localStorage)
 .profile/
@@ -47,4 +53,4 @@ local-packages/
 bin/
 themes/
 prompts/
-tools/
+/tools/
