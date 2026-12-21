@@ -8,7 +8,10 @@ My setup for the [Pi coding agent](https://github.com/earendil-works/pi). I use 
 | --- | --- |
 | [extensions/](extensions/) | Tools and interface changes, including interactive questions, quizzes and browser controls |
 | [agents/](agents/) | Instructions for specialized agents such as the researcher and diagram makers |
-| [skills/](skills/) | Workflows for reading PDFs, debugging web apps, analyzing sessions and creating visuals |
+| [skills/](skills/) | PDF and video readers, Discord, Obsidian, browser debugging, session analysis and visualization |
+| [restore/](restore/) | [NixOS restore instructions](restore/README.md), settings templates and source snapshots of the external Research Hub and read-only iCloud adapter |
+
+The restore instructions target Pi 1.10.0, Node 22.23.2 and tmux 3.6a. Credentials, private notes, sessions, downloaded models, browser profiles and system binaries are intentionally excluded. Review [AGENTS.md](AGENTS.md) before using this setup with another vault.
 
 For a small example, see [quiz.ts](extensions/quiz.ts). For a workflow that spans multiple files, compare the [visualization skill](skills/visualize/) with the [SVG maker](agents/svg-maker.md).
 

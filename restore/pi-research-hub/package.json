@@ -1,0 +1,8 @@
+{
+  "name": "pi-research-hub",
+  "version": "0.1.0",
+  "description": "Selectively research GitHub, the web and indexed Reddit and Discord discussions in Pi",
+  "keywords": ["pi-package"],
+  "files": ["skills"],
+  "pi": { "skills": ["./skills"] }
+}

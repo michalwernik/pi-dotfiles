@@ -1,0 +1,17 @@
+{
+  "lastChangelogVersion": "1.10.0",
+  "theme": "dark",
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.3-astra",
+  "tuiMode": "fullscreen",
+  "quietStartup": "header",
+  "collapseChangelog": true,
+  "fullscreenExitOutput": "resume-hint",
+  "outputPad": 0,
+  "warnings": {
+    "anthropicExtraUsage": false
+  },
+  "packages": [
+    "../../Projekty/pi-research-hub"
+  ]
+}
