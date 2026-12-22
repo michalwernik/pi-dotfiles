@@ -116,6 +116,60 @@ def move_message(channels, a):
     return {'copied': copy['id'], 'deleted': m['id']}
 
 
+def split_events(channels, a):
+    target = channel(channels, a.channel)
+    if target['id'] != a.channel or target['name'] != 'events' or target['type'] != 0 or not re.fullmatch('[0-9]{17,20}', a.message_id):
+        sys.exit('Sprawdź ID kanału events i wpisu.')
+    path = '/channels/' + target['id'] + '/messages'
+    origin = path + '/' + a.message_id
+    bot = api('/users/@me')['id']
+    msg = api(origin)
+    if msg['author']['id'] != bot or msg['type'] != 0 or any(msg.get(k) for k in ('attachments', 'embeds', 'reactions', 'pinned', 'thread', 'components', 'poll', 'message_snapshots')):
+        sys.exit('Wymagany sam tekst bota.')
+    parts = []
+    no_date = False
+    for block in msg['content'].split('\n\n'):
+        if block.startswith('## Otwarte zapisy • '):
+            block = block.partition('\n')[2]
+        if block.startswith('### Zapisy otwarte • bez podanej daty zamknięcia\n'):
+            no_date = True
+            block = block.partition('\n')[2]
+        if not block.startswith(('**[research] ', '**[konwersacja] ')) or block.count('<https://') != 1:
+            sys.exit('Nieznany format zestawienia.')
+        block = block.replace('**[research] ', '**', 1)
+        if no_date:
+            block = block.replace('\n', '\nZapisy otwarte • brak daty zamknięcia.\n', 1)
+        parts.append(block)
+    if not 2 <= len(parts) <= 10 or len(set(parts)) != len(parts):
+        sys.exit('Sprawdź liczbę wydarzeń.')
+    plan = dict(channel=a.channel, original=a.message_id, content=msg['content'], posts=parts)
+    recent = api(path + '?limit=100')
+    if a.remove_original:
+        copies = [[m['id'] for m in recent if m['author']['id'] == bot and m['content'] == part and int(m['id']) > int(a.message_id)] for part in parts]
+        if not all(len(ids) == 1 for ids in copies):
+            sys.exit('Nie potwierdzono wszystkich kopii.')
+        plan['verified'] = [ids[0] for ids in copies]
+        preview = confirmation(a, 'delete_summary', plan)
+        if preview:
+            return preview
+        if api(origin) != msg:
+            sys.exit('Zmieniony oryginał.')
+        api(origin, 'DELETE')
+        return {'deleted': a.message_id}
+    if any(m['content'] in parts for m in recent):
+        sys.exit('Wykryto istniejące kopie.')
+    preview = confirmation(a, 'split', plan)
+    if preview:
+        return preview
+    sent = []
+    for i, part in enumerate(parts):
+        result = api(path, 'POST', dict(content=part, allowed_mentions={'parse': []}, nonce=f'{a.message_id}-{i}', enforce_nonce=True))
+        if result['content'] != part:
+            sys.exit('Niezgodna kopia.')
+        sent.append(result['id'])
+    return {'sent': sent}
+
+
 def run(a):
     guild = (CONFIG / 'guild').read_text().strip()
     if not re.fullmatch('[0-9]{17,20}', guild):
@@ -125,6 +179,8 @@ def run(a):
         result = api(base + '/messages/search?' + urlencode({'content': a.text, 'offset': a.offset}))
         return {'total': result['total_results'], 'page': [[message(m) for m in group] for group in result['messages']]}
     channels = api(base + '/channels')
+    if a.cmd == 'split-events':
+        return split_events(channels, a)
     if a.cmd in ('pdfs', 'photos'):
         from archive_files import archive
         return archive(api, base, channels, a, confirmation)
@@ -177,6 +233,12 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     # Never accept abbreviated flags such as --a for --apply.
     sub.add_parser('channels')
+    split = sub.add_parser('split-events', allow_abbrev=False)
+    split.add_argument('channel')
+    split.add_argument('message_id')
+    split.add_argument('--remove-original', action='store_true')
+    split.add_argument('--apply', action='store_true')
+    split.add_argument('--confirm')
     photos = sub.add_parser('photos', allow_abbrev=False)
     photos.add_argument('source')
     photos.add_argument('ids', nargs=1)
@@ -185,7 +247,8 @@ def main():
     photos.add_argument('--verify', nargs=2)
     photos.add_argument('--apply', action='store_true')
     photos.add_argument('--confirm')
-    photos.set_defaults(inspect=None, remove_original=False)
+    photos.add_argument('--remove-original', action='store_true')
+    photos.set_defaults(inspect=None)
     docs = sub.add_parser('pdfs', allow_abbrev=False)
     docs.add_argument('source')
     docs.add_argument('ids', nargs='+')

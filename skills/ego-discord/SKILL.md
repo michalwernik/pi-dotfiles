@@ -11,7 +11,7 @@ Używaj tylko `python3 -B ./ego.py` z katalogu skilla. Nie wyświetlaj tokenu. D
 
 Zapis tylko na polecenie użytkownika tutaj. Najpierw sprawdź podgląd bez `--apply`. Zbiorcze lub niejasne zmiany wymagają zgody na plan. Odróżniaj podgląd od wykonania.
 
-- `photos ID_KANAŁU ID_WPISU --title TYTUŁ --caption PODPIS` — kopiuje JPG z jednego wpisu właściciela do nowego posta w prywatnym stash. Po zgodzie `--apply --confirm KOD`. Sprawdza podpis i bajty, nie usuwa oryginału.
+- `photos ID_KANAŁU ID_WPISU --title TYTUŁ --caption PODPIS` — kopiuje JPG i PNG z jednego wpisu właściciela do nowego posta w prywatnym stash. Po zgodzie `--apply --confirm KOD`. Sprawdza podpis i bajty. Osobny podgląd usunięcia: `--verify ID_WĄTKU ID_KOPII --remove-original` bez `--apply`. Zawsze zapytaj o zgodę na usunięcie po weryfikacji.
 
 ## Gość side
 

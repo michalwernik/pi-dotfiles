@@ -14,7 +14,7 @@ def multipart(title, names, files, caption=None):
     body = [(f'--{boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\n'
              f'Content-Type: application/json\r\n\r\n{json.dumps(payload)}\r\n').encode()]
     for i, (name, data) in enumerate(zip(names, files)):
-        mime = 'image/jpeg' if name.endswith('.jpg') else 'application/pdf'
+        mime = {'.png': 'image/png', '.jpg': 'image/jpeg', '.pdf': 'application/pdf'}[name[-4:]]
         body.extend([(f'--{boundary}\r\nContent-Disposition: form-data; name="files[{i}]"; filename="{name}"\r\n'
                       f'Content-Type: {mime}\r\n\r\n').encode(), data, b'\r\n'])
     body.append(f'--{boundary}--\r\n'.encode())
@@ -47,19 +47,25 @@ def archive(api, base, channels, a, confirmation):
         require(f['filename'].lower().endswith('.pdf') and not f.get('description'), 'Wymagany sam PDF.')
         return f
 
-    if photos:
+    def images():
         msg = api(paths[0])
         files = msg['attachments']
         require(msg['author']['id'] == guild['owner_id'] and 1 <= len(files) <= 10 and
-                all(f['filename'].lower().endswith(('.jpg', '.jpeg')) and not f['filename'].startswith('SPOILER_') for f in files), 'Wymagane zdjęcia JPG właściciela.')
+                all(f['filename'].lower().endswith(('.jpg', '.jpeg', '.png')) and not f['filename'].startswith('SPOILER_') for f in files), 'Wymagane JPG lub PNG właściciela.')
+        if a.remove_original:
+            require(msg['type'] == 0 and not any(f.get('description') for f in files) and not any(msg.get(k) for k in ('content','embeds','sticker_items','reactions','pinned','thread','components','poll','message_snapshots')), 'Dodatkowa zawartość oryginału.')
+        return files
+
+    if photos:
+        files = images()
         require(caption and len(caption) <= 2000, 'Sprawdź podpis.')
-        a.names = [f'image-{i+1}.jpg' for i in range(len(files))]
+        a.names = [f'image-{i+1}' + ('.png' if f['filename'].lower().endswith('.png') else '.jpg') for i, f in enumerate(files)]
     else:
         files = [original(path) for path in paths]
     require(sum(f['size'] for f in files) <= 25 * 1024**2, 'Za duże pliki.')
     data = [download(f, 25) for f in files]
-    header = b'\xff\xd8\xff' if photos else b'%PDF-'
-    require(all(d.startswith(header) for d in data), 'Niezgodny nagłówek pliku.')
+    headers = {'.jpg': b'\xff\xd8\xff', '.png': b'\x89PNG\r\n\x1a\n'}
+    require(all(d.startswith(headers[a.names[i][-4:]] if photos else b'%PDF-') for i, d in enumerate(data)), 'Niezgodny nagłówek pliku.')
     if a.inspect:
         require(not a.apply and not a.remove_original and not a.inspect.is_symlink() and
                 a.inspect.parent.as_posix() == '/dev/shm' and not a.inspect.stat().st_mode & 0o077, 'Użyj prywatnego katalogu w pamięci.')
@@ -96,12 +102,15 @@ def archive(api, base, channels, a, confirmation):
     require(copied['author']['id'] == bot and len(copies) == len(data) and
             {f['filename']: download(f, 25) for f in copies} == dict(zip(a.names, data)), 'Kopie niezgodne.')
     plan.update(thread=thread, copy=copy, verified=True)
-    if photos or not a.remove_original:
+    if not a.remove_original:
         return plan
     preview = confirmation(a, 'delete_originals', plan)
     if preview:
         return preview
     for path, file in zip(paths, files):
-        require(original(path)['id'] == file['id'], 'Zmiana oryginału.')
+        if photos:
+            require([f['id'] for f in images()] == plan['attachments'], 'Zmiana zdjęć.')
+        else:
+            require(original(path)['id'] == file['id'], 'Zmiana oryginału.')
         api(path, 'DELETE')
     return {'deleted': a.ids, 'verified_copy': copy}
