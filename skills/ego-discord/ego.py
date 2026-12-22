@@ -20,9 +20,13 @@ def api(path, method='GET', data=None):
         sys.exit('Nieprawidłowy format tokenu.')
     headers = {'Authorization': 'Bot ' + token, 'Content-Type': 'application/json',
                'User-Agent': 'DiscordBot (https://discord.com/developers, 1.0)'}
-    conn = http.client.HTTPSConnection('discord.com', timeout=15)
+    conn = http.client.HTTPSConnection('discord.com', timeout=100 if isinstance(data, tuple) else 15)
     try:
-        conn.request(method, '/api/v10' + path, None if data is None else json.dumps(data), headers)
+        if isinstance(data, tuple):
+            headers['Content-Type'], body = data
+        else:
+            body = None if data is None else json.dumps(data)
+        conn.request(method, '/api/v10' + path, body, headers)
         response = conn.getresponse()
         if response.status in (202, 429):
             sys.exit('Indeksowanie lub limit Discorda. Spróbuj później.')
@@ -121,6 +125,15 @@ def run(a):
         result = api(base + '/messages/search?' + urlencode({'content': a.text, 'offset': a.offset}))
         return {'total': result['total_results'], 'page': [[message(m) for m in group] for group in result['messages']]}
     channels = api(base + '/channels')
+    if a.cmd in ('pdfs', 'photos'):
+        from archive_files import archive
+        return archive(api, base, channels, a, confirmation)
+    if a.cmd == 'stash':
+        from stash import stash
+        return stash(api, base, channels, a, confirmation)
+    if a.cmd == 'guest':
+        from guest import guest
+        return guest(api, base, channels, a, confirmation)
     if a.cmd == 'move-message':
         return move_message(channels, a)
     if a.cmd == 'delete-category':
@@ -164,6 +177,39 @@ def main():
     sub = parser.add_subparsers(dest='cmd', required=True)
     # Never accept abbreviated flags such as --a for --apply.
     sub.add_parser('channels')
+    photos = sub.add_parser('photos', allow_abbrev=False)
+    photos.add_argument('source')
+    photos.add_argument('ids', nargs=1)
+    photos.add_argument('--title', required=True)
+    photos.add_argument('--caption', required=True)
+    photos.add_argument('--verify', nargs=2)
+    photos.add_argument('--apply', action='store_true')
+    photos.add_argument('--confirm')
+    photos.set_defaults(inspect=None, remove_original=False)
+    docs = sub.add_parser('pdfs', allow_abbrev=False)
+    docs.add_argument('source')
+    docs.add_argument('ids', nargs='+')
+    docs.add_argument('--inspect', type=Path)
+    docs.add_argument('--names', nargs='+')
+    docs.add_argument('--title')
+    docs.add_argument('--verify', nargs=2)
+    docs.add_argument('--remove-original', action='store_true')
+    docs.add_argument('--apply', action='store_true')
+    docs.add_argument('--confirm')
+    archive = sub.add_parser('stash', allow_abbrev=False)
+    archive.add_argument('source')
+    archive.add_argument('message_id')
+    archive.add_argument('--verify', nargs=2, metavar=('THREAD', 'COPY'))
+    archive.add_argument('--remove-original', action='store_true')
+    archive.add_argument('--apply', action='store_true')
+    archive.add_argument('--confirm')
+    guest = sub.add_parser('guest', allow_abbrev=False)
+    guest.add_argument('user_id')
+    guest.add_argument('--username', required=True)
+    guest.add_argument('--role', required=True)
+    guest.add_argument('--action', choices=['setup', 'invite', 'assign', 'forum', 'voice', 'check'], default='check')
+    guest.add_argument('--apply', action='store_true')
+    guest.add_argument('--confirm')
     move = sub.add_parser('move-message')
     for key in ('source', 'message_id', 'destination'):
         move.add_argument(key)
